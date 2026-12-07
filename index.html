@@ -1,0 +1,1291 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <title>VR 全景 3D 極速賽車 (Neon Horizon VR)</title>
+    <meta name="description" content="第一人稱 VR 全景駕駛艙 3D 賽車，支援陀螺儀、雙眼分屏與離線遊玩。">
+
+    <!-- PWA -->
+    <meta name="theme-color" content="#050510">
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Neon Horizon">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <!-- 字型（會由 Service Worker 快取）與 Three.js r128 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Noto+Sans+TC:wght@400;700&display=swap">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <style>
+        :root {
+            --cyan: #00f3ff; --pink: #ff00aa; --bg: #050510;
+            --sat: env(safe-area-inset-top, 0px); --sar: env(safe-area-inset-right, 0px);
+            --sab: env(safe-area-inset-bottom, 0px); --sal: env(safe-area-inset-left, 0px);
+        }
+        * { box-sizing: border-box; }
+        html, body {
+            margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+            background-color: var(--bg); color: #e2e8f0;
+            font-family: 'Orbitron', 'Noto Sans TC', sans-serif;
+            user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+            -webkit-touch-callout: none; overscroll-behavior: none; touch-action: none;
+        }
+        button { font-family: inherit; cursor: pointer; }
+        button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+        .hidden { display: none !important; }
+
+        #game-container { position: fixed; inset: 0; height: 100vh; height: 100dvh; }
+        canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+        canvas:active { cursor: grabbing; }
+
+        /* 霓虹效果 */
+        .neon-text-cyan { text-shadow: 0 0 8px rgba(0,243,255,.8), 0 0 20px rgba(0,243,255,.4); }
+        .neon-text-pink { text-shadow: 0 0 8px rgba(255,0,170,.8), 0 0 20px rgba(255,0,170,.4); }
+        .neon-box { box-shadow: 0 0 15px rgba(0,243,255,.3), inset 0 0 10px rgba(0,243,255,.2); border: 1px solid rgba(0,243,255,.5); }
+
+        #vr-divider {
+            position: absolute; top: 0; left: 50%; width: 4px; height: 100%; background: #000;
+            transform: translateX(-50%); z-index: 15; display: none; box-shadow: 0 0 10px #000;
+        }
+
+        /* ── HUD：桌機三欄；窄螢幕自動折成兩列 ── */
+        #hud {
+            position: absolute; top: 0; left: 0; right: 0; z-index: 10; pointer-events: none;
+            padding: calc(var(--sat) + .75rem) calc(var(--sar) + .75rem) .5rem calc(var(--sal) + .75rem);
+            display: grid; gap: .5rem 1rem; align-items: start;
+            grid-template-columns: auto 1fr auto;
+            grid-template-areas: "score tools speed" "hint hint hint";
+        }
+        .panel { background: rgba(15,23,42,.75); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border-radius: .75rem; padding: .45rem .85rem; }
+        .lbl { font-size: .7rem; letter-spacing: .06em; }
+        .val { font-size: clamp(1.3rem, 1rem + 1.6vw, 1.9rem); font-weight: 900; line-height: 1.15; }
+        #hud-score { grid-area: score; color: #67e8f9; }
+        #hud-score .lbl { color: rgba(34,211,238,.8); }
+        #hud-score .best { font-size: .7rem; color: #f472b6; margin-top: .2rem; }
+        #hud-speed { grid-area: speed; text-align: right; }
+        #hud-speed .lbl { color: #f472b6; }
+        #hud-speed .val { color: #fff; }
+        #hud-speed .unit { font-size: .7rem; font-weight: 400; color: #67e8f9; }
+        .nitro { width: clamp(5.5rem, 22vw, 9rem); height: .5rem; margin: .4rem 0 0 auto; background: #1e293b; border: 1px solid rgba(6,182,212,.4); border-radius: 9999px; overflow: hidden; }
+        #nitro-bar { height: 100%; width: 100%; background: linear-gradient(90deg, #22d3ee, #3b82f6, #ec4899); transition: width .15s; }
+
+        #hud-tools { grid-area: tools; display: flex; flex-wrap: wrap; justify-content: center; gap: .4rem; pointer-events: auto; }
+        .tool {
+            display: inline-flex; align-items: center; gap: .35rem; min-height: 2.5rem; padding: .4rem .75rem;
+            background: rgba(15,23,42,.8); border: 1px solid; border-radius: .75rem;
+            font-size: clamp(.7rem, .62rem + .3vw, .85rem); font-weight: 700; line-height: 1.2;
+            box-shadow: 0 4px 10px rgba(0,0,0,.35); transition: background-color .15s;
+        }
+        .tool.cy { color: #67e8f9; border-color: rgba(34,211,238,.6); } .tool.cy:hover { background: rgba(22,78,99,.8); }
+        .tool.pu { color: #d8b4fe; border-color: rgba(192,132,252,.6); } .tool.pu:hover { background: rgba(59,7,100,.8); }
+        .tool.pk { color: #f9a8d4; border-color: rgba(244,114,182,.6); } .tool.pk:hover { background: rgba(131,24,67,.8); }
+
+        #panorama-hint {
+            grid-area: hint; justify-self: center; text-align: center; font-size: .72rem; color: rgba(165,243,252,.85);
+            background: rgba(0,0,0,.5); border: 1px solid rgba(6,182,212,.2); border-radius: 9999px; padding: .25rem .8rem;
+            -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+        }
+
+        /* ── 觸控按鈕：只在有觸控螢幕的裝置顯示 ── */
+        #mobile-controls {
+            position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; display: none;
+            justify-content: space-between; align-items: flex-end; pointer-events: none;
+            padding: .75rem calc(var(--sar) + 1.25rem) calc(var(--sab) + 1rem) calc(var(--sal) + 1.25rem);
+        }
+        .ctl-group { display: flex; gap: .75rem; pointer-events: auto; }
+        .control-btn {
+            width: clamp(3.4rem, 15vmin, 5.2rem); height: clamp(3.4rem, 15vmin, 5.2rem); border-radius: 1rem;
+            display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .1rem;
+            font-size: .7rem; font-weight: 800; touch-action: none; border: 2px solid;
+            background: rgba(15,23,42,.7); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+            box-shadow: 0 6px 14px rgba(0,0,0,.4);
+        }
+        .control-btn .ic { font-size: clamp(1.2rem, 5vmin, 1.7rem); line-height: 1; }
+        .control-btn:active { transform: scale(.92); background-color: rgba(0,243,255,.4); }
+        .cb-cy { color: #67e8f9; border-color: rgba(34,211,238,.7); }
+        .cb-rose { color: #fb7185; border-color: rgba(244,63,94,.7); }
+        .cb-nitro { color: #fff; border-color: rgba(255,255,255,.8); background-image: linear-gradient(to top, rgba(219,39,119,.8), rgba(6,182,212,.8)); }
+
+        /* ── 開始 / 結束 彈窗 ── */
+        #overlay-modal {
+            position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
+            padding: calc(var(--sat) + 1rem) calc(var(--sar) + 1rem) calc(var(--sab) + 1rem) calc(var(--sal) + 1rem);
+            background: rgba(2,6,23,.8); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+            overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain;
+        }
+        .card { width: 100%; max-width: 28rem; margin: auto; text-align: center; background: rgba(15,23,42,.95); border-width: 2px; border-radius: 1.5rem; padding: clamp(1.25rem, 4vw, 2rem); }
+        .badge { display: inline-block; padding: .2rem .75rem; margin-bottom: .75rem; font-size: .7rem; font-weight: 700; color: #f9a8d4; background: rgba(236,72,153,.2); border: 1px solid rgba(236,72,153,.5); border-radius: 9999px; }
+        .card h1 { margin: 0 0 .5rem; color: #fff; font-weight: 900; font-size: clamp(1.7rem, 1.2rem + 2.4vw, 2.4rem); line-height: 1.2; }
+        #modal-subtitle { margin: 0 0 1.25rem; color: #cbd5e1; font-size: .875rem; line-height: 1.7; }
+        #gameover-stats { margin-bottom: 1.25rem; padding: 1rem; background: rgba(30,41,59,.8); border: 1px solid rgba(236,72,153,.4); border-radius: 1rem; }
+        #gameover-stats .t { font-size: .75rem; color: #94a3b8; }
+        #final-score { margin: .25rem 0; font-size: 1.9rem; font-weight: 900; color: #f472b6; }
+        #gameover-stats .d { font-size: .75rem; color: #67e8f9; }
+        .how-to { display: grid; grid-template-columns: auto 1fr; gap: .5rem .9rem; margin-bottom: 1.25rem; padding: .9rem; text-align: left; font-size: .75rem; background: rgba(30,41,59,.6); border: 1px solid #334155; border-radius: 1rem; }
+        .how-to .k { font-weight: 700; } .how-to .v { color: #cbd5e1; }
+        .c-cy { color: #67e8f9; } .c-pk { color: #f9a8d4; } .c-gr { color: #6ee7b7; }
+        .start-btn {
+            width: 100%; padding: 1rem; border: 0; border-radius: 1rem; color: #fff; font-size: 1.05rem; font-weight: 900; letter-spacing: .05em;
+            background-image: linear-gradient(90deg, #06b6d4, #2563eb, #db2777); box-shadow: 0 10px 20px rgba(0,0,0,.4); transition: transform .1s, filter .15s;
+        }
+        .start-btn:hover { filter: brightness(1.15); } .start-btn:active { transform: scale(.96); }
+        .install-btn { width: 100%; margin-top: .75rem; padding: .7rem; color: #67e8f9; font-size: .85rem; font-weight: 700; background: transparent; border: 1px solid rgba(34,211,238,.6); border-radius: 1rem; }
+        .install-btn:hover { background: rgba(22,78,99,.5); }
+        .note { margin: .75rem 0 0; font-size: .75rem; line-height: 1.6; color: #94a3b8; }
+        #load-error { margin-top: 1rem; padding: .9rem; font-size: .8rem; line-height: 1.6; color: #fda4af; background: rgba(76,5,25,.5); border: 1px solid rgba(244,63,94,.5); border-radius: 1rem; }
+        #load-error button { margin-top: .6rem; padding: .5rem 1rem; color: #fff; background: #be123c; border: 0; border-radius: .75rem; font-weight: 700; }
+
+        /* ── 提示訊息（離線 / 更新）── */
+        #toast {
+            position: fixed; left: 50%; bottom: calc(var(--sab) + 1rem); transform: translateX(-50%); z-index: 30;
+            display: flex; align-items: center; gap: .75rem; max-width: calc(100vw - 2rem); padding: .6rem 1rem;
+            font-size: .8rem; color: #e2e8f0; background: rgba(15,23,42,.95); border: 1px solid rgba(0,243,255,.5); border-radius: 9999px;
+            box-shadow: 0 0 15px rgba(0,243,255,.3);
+        }
+        #toast button { padding: .3rem .8rem; color: #050510; font-weight: 800; background: var(--cyan); border: 0; border-radius: 9999px; }
+
+        /* 依輸入裝置切換說明文字 */
+        .touch-only { display: none; }
+        @media (pointer: coarse) { .touch-only { display: block; } .mouse-only { display: none; } }
+        @media (any-pointer: coarse) {
+            #mobile-controls { display: flex; }
+            #toast { bottom: calc(var(--sab) + 6.75rem); }
+            .tool { min-height: 2.75rem; }
+        }
+
+        /* 窄螢幕（直向手機）：分數 / 時速同一列，按鈕列獨立一列 */
+        @media (max-width: 640px) {
+            #hud { grid-template-columns: 1fr auto; grid-template-areas: "score speed" "tools tools" "hint hint"; gap: .5rem; }
+            #panorama-hint { font-size: .68rem; }
+        }
+        /* 橫向手機（高度很矮）：壓縮 HUD 與彈窗 */
+        @media (max-height: 480px) and (orientation: landscape) {
+            #hud { grid-template-columns: auto 1fr auto; grid-template-areas: "score tools speed"; padding-top: calc(var(--sat) + .4rem); gap: .3rem .6rem; }
+            .panel { padding: .25rem .6rem; } .val { font-size: 1.15rem; }
+            #hud-score .best, #panorama-hint, .how-to, .badge { display: none; }
+            .tool { min-height: 2.2rem; padding: .25rem .55rem; }
+            .control-btn { width: 3.6rem; height: 3.6rem; }
+            #mobile-controls { padding-bottom: calc(var(--sab) + .5rem); }
+            .card { padding: 1rem 1.5rem; } .card h1 { font-size: 1.5rem; } #modal-subtitle { margin-bottom: .8rem; line-height: 1.5; }
+            #toast { bottom: calc(var(--sab) + .75rem); }
+        }
+        /* 大螢幕：放寬彈窗與 HUD 間距 */
+        @media (min-width: 1024px) { #hud { padding-left: 1.5rem; padding-right: 1.5rem; } .card { max-width: 32rem; } }
+        @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="game-canvas"></canvas>
+    <div id="vr-divider"></div>
+
+    <!-- 頂部 HUD -->
+    <div id="hud">
+        <div id="hud-score" class="panel neon-box">
+            <div class="lbl">SCORE 分數</div>
+            <div id="score-display" class="val neon-text-cyan">00000</div>
+            <div class="best">BEST: <span id="best-score">0</span></div>
+        </div>
+
+        <div id="hud-tools">
+            <button id="btn-vr-toggle" class="tool cy" type="button"><span>🥽</span> <span id="vr-btn-text">VR 雙眼分屏: 關</span></button>
+            <button id="btn-gyro-toggle" class="tool pu" type="button"><span>🧭</span> <span id="gyro-btn-text">陀螺儀: 關</span></button>
+            <button id="btn-reset-view" class="tool pk" type="button" title="重置視角">🎯 回正視角</button>
+        </div>
+
+        <div id="hud-speed" class="panel neon-box">
+            <div class="lbl">SPEED 時速</div>
+            <div class="val neon-text-pink"><span id="speed-display">0</span> <span class="unit">KM/H</span></div>
+            <div class="nitro"><div id="nitro-bar"></div></div>
+        </div>
+
+        <div id="panorama-hint">
+            <span class="mouse-only">🖱️ 按住滑鼠拖曳，可 360° 環顧 VR 駕駛艙全景</span>
+            <span class="touch-only">👆 單指滑動畫面或轉動手機，可 360° 環顧駕駛艙</span>
+        </div>
+    </div>
+
+    <!-- 觸控操作按鈕 -->
+    <div id="mobile-controls">
+        <div class="ctl-group">
+            <button id="touch-left" class="control-btn cb-cy" type="button" aria-label="向左轉"><span class="ic">◀</span></button>
+            <button id="touch-right" class="control-btn cb-cy" type="button" aria-label="向右轉"><span class="ic">▶</span></button>
+        </div>
+        <div class="ctl-group">
+            <button id="touch-brake" class="control-btn cb-rose" type="button" aria-label="煞車"><span class="ic">▼</span><span>煞車</span></button>
+            <button id="touch-nitro" class="control-btn cb-nitro" type="button" aria-label="氮氣加速"><span class="ic">⚡</span><span>NITRO</span></button>
+        </div>
+    </div>
+
+    <!-- 開始 / 結束 彈窗 -->
+    <div id="overlay-modal">
+        <div class="card neon-box">
+            <span class="badge">THREE.JS VR PANORAMIC EDITION</span>
+            <h1 id="modal-title" class="neon-text-cyan">VR 極速幻影</h1>
+            <p id="modal-subtitle">第一人稱沉浸式全景駕駛艙視角！閃避前方車流、收集藍色能量球，體驗極限速度感。</p>
+
+            <div id="gameover-stats" class="hidden">
+                <div class="t">本次最終得分</div>
+                <div id="final-score">0</div>
+                <div class="d">行駛距離: <span id="final-distance">0</span> m</div>
+            </div>
+
+            <div class="how-to">
+                <div class="k c-cy mouse-only">⌨️ 鍵盤控制</div><div class="v mouse-only">A / D 或 ← / → 轉向</div>
+                <div class="k c-cy touch-only">👆 觸控控制</div><div class="v touch-only">◀ ▶ 轉向，▼ 煞車</div>
+                <div class="k c-cy">⚡ 加速 / 氮氣</div>
+                <div class="v"><span class="mouse-only">W / ↑ 加速，空白鍵噴射</span><span class="touch-only">自動加速，按 NITRO 噴射</span></div>
+                <div class="k c-pk">🥽 VR 全景環顧</div>
+                <div class="v"><span class="mouse-only">滑鼠拖曳畫面 或 開啟陀螺儀</span><span class="touch-only">滑動畫面 或 開啟陀螺儀</span></div>
+                <div class="k c-gr">💎 能量球</div><div class="v">補充氮氣並獲得高分</div>
+            </div>
+
+            <button id="btn-start-game" class="start-btn" type="button">啟動引擎 / START ENGINE</button>
+            <button id="btn-install" class="install-btn hidden" type="button">📲 安裝到主畫面</button>
+            <p id="ios-hint" class="note hidden">iPhone / iPad：點 Safari 的「分享」圖示，再選「加入主畫面」即可安裝。</p>
+
+            <div id="load-error" class="hidden">
+                無法載入 3D 引擎（Three.js）。請連上網路後重新載入；成功載入一次後即可離線遊玩。
+                <div><button id="btn-reload" type="button">重新載入</button></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 離線 / 更新提示 -->
+    <div id="toast" class="hidden" role="status" aria-live="polite">
+        <span id="toast-text"></span>
+        <button id="toast-action" class="hidden" type="button"></button>
+    </div>
+</div>
+
+<script>
+/**
+ * ============================================================================
+ * VR 全景 3D 極速賽車遊戲 (Three.js + Web Audio API)
+ * ============================================================================
+ * 核心設計：
+ * 1. 第一人稱駕駛艙 (Cockpit)：包含 3D 方向盤、儀表板、A柱車框、擋風玻璃反光。
+ * 2. VR 360° 全景視角：攝影機置於駕駛員頭部位置，支援滑鼠/觸控自由旋轉視角
+ *    (Yaw/Pitch)，以及手機陀螺儀 (DeviceOrientation) 和 VR 雙眼立體分屏渲染。
+ * 3. 無外部資源依賴：所有幾何圖形、網格材質、音效皆由程式碼即時生成。
+ */
+
+// --- 全域變數與遊戲狀態 ---
+let scene, camera, renderer;
+let cockpitGroup, steeringWheel, dashboardGlow;
+let roadGrid, roadLines = [], sidePillars = [], mountains = [];
+let trafficCars = [], energyOrbs = [], speedParticles;
+
+// 遊戲狀態參數
+const gameState = {
+    isPlaying: false,
+    isGameOver: false,
+    score: 0,
+    bestScore: parseInt(localStorage.getItem('vr_racer_best') || '0'),
+    distance: 0,
+    speed: 0,
+    baseMaxSpeed: 1.8,
+    nitroMaxSpeed: 3.0,
+    nitroEnergy: 100,
+    isNitroActive: false,
+    playerX: 0,          // 車輛橫向位置 (-7 到 +7)
+    targetPlayerX: 0,
+    steerAngle: 0,       // 方向盤與車身傾角
+    roadWidth: 16,
+    lanePositions: [-5.2, -1.75, 1.75, 5.2], // 四線道中心點
+    shakeIntensity: 0
+};
+
+// VR 全景頭部視角控制參數
+const vrView = {
+    isStereoVR: false,   // 是否開啟 VR 雙眼分屏
+    useGyro: false,      // 是否開啟手機陀螺儀
+    yaw: 0,              // 水平轉頭角度 (弧度)
+    pitch: 0.04,         // 垂直抬頭/低頭角度
+    targetYaw: 0,
+    targetPitch: 0.04,
+    isDragging: false,
+    prevMouseX: 0,
+    prevMouseY: 0,
+    gyroBaseAlpha: null,
+    gyroBaseBeta: null
+};
+
+// 輸入按鍵狀態
+const keys = {
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    nitro: false
+};
+
+// --- 網頁合成音效系統 (Web Audio API，無需外部音檔) ---
+class SoundEngine {
+    constructor() {
+        this.ctx = null;
+        this.engineOsc = null;
+        this.engineGain = null;
+        this.initialized = false;
+    }
+
+    init() {
+        if (this.initialized) return;
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            this.ctx = new AudioCtx();
+
+            // 引擎低頻聲波
+            this.engineOsc = this.ctx.createOscillator();
+            this.engineGain = this.ctx.createGain();
+            this.engineOsc.type = 'sawtooth';
+            this.engineOsc.frequency.value = 55;
+
+            // 低通濾波器讓引擎聲更渾厚
+            const filter = this.ctx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.value = 180;
+
+            this.engineGain.gain.value = 0.0;
+            this.engineOsc.connect(filter);
+            filter.connect(this.engineGain);
+            this.engineGain.connect(this.ctx.destination);
+            this.engineOsc.start();
+            this.initialized = true;
+        } catch (e) {
+            console.warn('Web Audio API 不支援或被阻擋', e);
+        }
+    }
+
+    updateEngine(speedRatio, isNitro, isPlaying) {
+        if (!this.initialized || !this.ctx) return;
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+
+        if (!isPlaying) {
+            this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
+            return;
+        }
+        const targetFreq = 48 + speedRatio * 95 + (isNitro ? 45 : 0);
+        const targetVol = 0.06 + speedRatio * 0.06;
+        this.engineOsc.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.08);
+        this.engineGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.08);
+    }
+
+    playCollect() {
+        if (!this.initialized) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(1040, this.ctx.currentTime + 0.15);
+        gain.gain.setValueAtTime(0.15, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.18);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.18);
+    }
+
+    playCrash() {
+        if (!this.initialized) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(140, this.ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(28, this.ctx.currentTime + 0.45);
+        gain.gain.setValueAtTime(0.3, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.48);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + 0.5);
+    }
+}
+const sound = new SoundEngine();
+
+// --- 初始化 Three.js 場景與所有 3D 物件 ---
+function initThreeJS() {
+    const canvas = document.getElementById('game-canvas');
+
+    // 1. 建立場景與遠景霧氣 (營造深邃的賽博龐克夜空)
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x07051a);
+    scene.fog = new THREE.FogExp2(0x0b0726, 0.011);
+
+    // 2. 建立第一人稱廣角攝影機 (FOV 80 提供絕佳的 VR 全景沉浸感)
+    camera = new THREE.PerspectiveCamera(80, window.innerWidth / window.innerHeight, 0.1, 300);
+    camera.rotation.order = 'YXZ'; // 先水平轉頭(Y)再垂直抬頭(X)，符合人類頸部運動
+
+    // 3. 建立渲染器
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, matchMedia('(pointer: coarse)').matches ? 1.5 : 2)); // 手機降低解析度上限以維持流暢度
+
+    // 4. 燈光設置
+    const ambientLight = new THREE.AmbientLight(0x8899ff, 0.7);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xff00aa, 1.0);
+    dirLight.position.set(15, 30, -20);
+    scene.add(dirLight);
+
+    const cyanLight = new THREE.PointLight(0x00f3ff, 1.5, 40);
+    cyanLight.position.set(0, 5, -5);
+    scene.add(cyanLight);
+
+    // 5. 建構 3D 世界元素
+    createEnvironment();
+    createVRCockpit();
+    createSpeedParticles();
+
+    // 6. 綁定事件監聽
+    bindEvents();
+}
+
+/**
+ * 建構賽道、霓虹夕陽、遠山與星空全景環境
+ */
+function createEnvironment() {
+    // 路面主體
+    const roadGeo = new THREE.PlaneGeometry(gameState.roadWidth, 320);
+    const roadMat = new THREE.MeshStandardMaterial({
+        color: 0x0d0d1f,
+        roughness: 0.4,
+        metalness: 0.6
+    });
+    const roadMesh = new THREE.Mesh(roadGeo, roadMat);
+    roadMesh.rotation.x = -Math.PI / 2;
+    roadMesh.position.z = -120;
+    scene.add(roadMesh);
+
+    // 道路兩側發光護欄
+    const railGeo = new THREE.BoxGeometry(0.4, 0.6, 320);
+    const railMatCyan = new THREE.MeshBasicMaterial({ color: 0x00f3ff });
+    const railMatPink = new THREE.MeshBasicMaterial({ color: 0xff00aa });
+
+    const leftRail = new THREE.Mesh(railGeo, railMatCyan);
+    leftRail.position.set(-gameState.roadWidth / 2 - 0.2, 0.3, -120);
+    scene.add(leftRail);
+
+    const rightRail = new THREE.Mesh(railGeo, railMatPink);
+    rightRail.position.set(gameState.roadWidth / 2 + 0.2, 0.3, -120);
+    scene.add(rightRail);
+
+    // 路面中央與車道分隔虛線 (動態移動製造速度感)
+    const lineGeo = new THREE.PlaneGeometry(0.22, 4.5);
+    const lineMat = new THREE.MeshBasicMaterial({ color: 0x00f3ff, transparent: true, opacity: 0.75 });
+    const laneDividers = [-3.5, 0, 3.5];
+
+    for (let z = 20; z > -240; z -= 12) {
+        laneDividers.forEach(xPos => {
+            const line = new THREE.Mesh(lineGeo, lineMat);
+            line.rotation.x = -Math.PI / 2;
+            line.position.set(xPos, 0.02, z);
+            scene.add(line);
+            roadLines.push(line);
+        });
+    }
+
+    // 賽道兩旁霓虹光柱 (強化兩側餘光的速度流動感，在 VR 轉頭看旁邊時超有感！)
+    const pillarGeo = new THREE.BoxGeometry(0.35, 7, 0.35);
+    for (let z = 10; z > -250; z -= 18) {
+        const isLeftPink = Math.abs(z) % 36 === 0;
+        const leftPillar = new THREE.Mesh(pillarGeo, isLeftPink ? railMatPink : railMatCyan);
+        leftPillar.position.set(-gameState.roadWidth / 2 - 1.5, 3.5, z);
+        scene.add(leftPillar);
+        sidePillars.push(leftPillar);
+
+        const rightPillar = new THREE.Mesh(pillarGeo, isLeftPink ? railMatCyan : railMatPink);
+        rightPillar.position.set(gameState.roadWidth / 2 + 1.5, 3.5, z);
+        scene.add(rightPillar);
+        sidePillars.push(rightPillar);
+    }
+
+    // 地平線巨大復古霓虹夕陽
+    const sunGeo = new THREE.CircleGeometry(38, 32);
+    const sunMat = new THREE.MeshBasicMaterial({ color: 0xff2a85, fog: false });
+    const sunMesh = new THREE.Mesh(sunGeo, sunMat);
+    sunMesh.position.set(0, 26, -240);
+    scene.add(sunMesh);
+
+    // 360度全景遠山 (環繞賽道四周，往左右或後方看都有景觀)
+    const mountainGeo = new THREE.ConeGeometry(18, 28, 4);
+    const mountainMat = new THREE.MeshStandardMaterial({
+        color: 0x160c38,
+        emissive: 0x220844,
+        flatShading: true
+    });
+
+    for (let i = 0; i < 36; i++) {
+        const angle = (i / 36) * Math.PI * 2;
+        const radius = 140 + Math.random() * 50;
+        const m = new THREE.Mesh(mountainGeo, mountainMat);
+        m.position.set(Math.cos(angle) * radius, 12, Math.sin(angle) * radius - 60);
+        m.scale.set(1 + Math.random() * 1.5, 0.7 + Math.random() * 1.5, 1 + Math.random());
+        m.rotation.y = Math.random() * Math.PI;
+        scene.add(m);
+        mountains.push(m);
+    }
+
+    // 360度全景星空穹頂
+    const starGeo = new THREE.BufferGeometry();
+    const starCount = 1200;
+    const starPositions = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount * 3; i += 3) {
+        const r = 180 + Math.random() * 80;
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.random() * Math.PI * 0.55; // 上半球天空
+        starPositions[i] = r * Math.sin(phi) * Math.cos(theta);
+        starPositions[i + 1] = r * Math.cos(phi) + 10;
+        starPositions[i + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+    const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.7, fog: false });
+    const stars = new THREE.Points(starGeo, starMat);
+    scene.add(stars);
+}
+
+/**
+ * 建構第一人稱 VR 3D 賽車駕駛艙 (Cockpit)
+ * 玩家轉動視角時，可以看到車內方向盤、儀表台、左右 A 柱與引擎蓋
+ */
+function createVRCockpit() {
+    cockpitGroup = new THREE.Group();
+    cockpitGroup.position.set(0, 1.35, 0); // 駕駛員眼睛高度
+    scene.add(cockpitGroup);
+
+    // 將攝影機放入駕駛艙群組中
+    camera.position.set(0, 0.15, 0.1);
+    cockpitGroup.add(camera);
+
+    const darkCarbonMat = new THREE.MeshStandardMaterial({
+        color: 0x111522,
+        roughness: 0.5,
+        metalness: 0.7
+    });
+    const neonTrimMat = new THREE.MeshBasicMaterial({ color: 0x00f3ff });
+    const pinkTrimMat = new THREE.MeshBasicMaterial({ color: 0xff00aa });
+
+    // 1. 儀表板台座 (Dashboard)
+    const dashGeo = new THREE.BoxGeometry(1.7, 0.35, 0.7);
+    const dashMesh = new THREE.Mesh(dashGeo, darkCarbonMat);
+    dashMesh.position.set(0, -0.45, -0.65);
+    dashMesh.rotation.x = 0.15;
+    cockpitGroup.add(dashMesh);
+
+    // 儀表板發光飾條
+    const trimGeo = new THREE.BoxGeometry(1.65, 0.02, 0.03);
+    dashboardGlow = new THREE.Mesh(trimGeo, neonTrimMat);
+    dashboardGlow.position.set(0, -0.27, -0.45);
+    cockpitGroup.add(dashboardGlow);
+
+    // 2. 賽車 F1 風格方向盤 (會隨左右轉向即時旋轉！)
+    steeringWheel = new THREE.Group();
+    steeringWheel.position.set(0, -0.22, -0.42);
+    steeringWheel.rotation.x = -0.25;
+    cockpitGroup.add(steeringWheel);
+
+    // 方向盤外環
+    const wheelRingGeo = new THREE.TorusGeometry(0.18, 0.022, 12, 32);
+    const wheelRing = new THREE.Mesh(wheelRingGeo, darkCarbonMat);
+    steeringWheel.add(wheelRing);
+
+    // 方向盤中央輻條與發光核心
+    const spokeGeo = new THREE.BoxGeometry(0.34, 0.045, 0.025);
+    const spokeMesh = new THREE.Mesh(spokeGeo, darkCarbonMat);
+    steeringWheel.add(spokeMesh);
+
+    const centerBadgeGeo = new THREE.CylinderGeometry(0.045, 0.045, 0.03, 16);
+    const centerBadge = new THREE.Mesh(centerBadgeGeo, pinkTrimMat);
+    centerBadge.rotation.x = Math.PI / 2;
+    steeringWheel.add(centerBadge);
+
+    // 方向盤頂部 12 點鐘方向指示標記
+    const topMarkerGeo = new THREE.BoxGeometry(0.02, 0.048, 0.048);
+    const topMarker = new THREE.Mesh(topMarkerGeo, neonTrimMat);
+    topMarker.position.set(0, 0.18, 0);
+    steeringWheel.add(topMarker);
+
+    // 3. 左右擋風玻璃 A 柱框架 (增強 VR 空間定位感)
+    const pillarGeo = new THREE.CylinderGeometry(0.025, 0.035, 1.1, 8);
+    const leftAPillar = new THREE.Mesh(pillarGeo, darkCarbonMat);
+    leftAPillar.position.set(-0.78, 0.15, -0.55);
+    leftAPillar.rotation.set(0.45, 0, -0.25);
+    cockpitGroup.add(leftAPillar);
+
+    const rightAPillar = new THREE.Mesh(pillarGeo, darkCarbonMat);
+    rightAPillar.position.set(0.78, 0.15, -0.55);
+    rightAPillar.rotation.set(0.45, 0, 0.25);
+    cockpitGroup.add(rightAPillar);
+
+    // 車頂橫梁
+    const roofBarGeo = new THREE.BoxGeometry(1.4, 0.04, 0.08);
+    const roofBar = new THREE.Mesh(roofBarGeo, darkCarbonMat);
+    roofBar.position.set(0, 0.62, -0.32);
+    cockpitGroup.add(roofBar);
+
+    // 4. 前方賽車引擎蓋輪廓 (從擋風玻璃看出去的車頭)
+    const hoodGeo = new THREE.BoxGeometry(1.5, 0.1, 1.4);
+    const hoodMesh = new THREE.Mesh(hoodGeo, darkCarbonMat);
+    hoodMesh.position.set(0, -0.52, -1.4);
+    cockpitGroup.add(hoodMesh);
+
+    const hoodLineL = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.02, 1.3), neonTrimMat);
+    hoodLineL.position.set(-0.55, -0.46, -1.4);
+    cockpitGroup.add(hoodLineL);
+
+    const hoodLineR = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.02, 1.3), neonTrimMat);
+    hoodLineR.position.set(0.55, -0.46, -1.4);
+    cockpitGroup.add(hoodLineR);
+}
+
+/**
+ * 建立高速氣流速度線粒子 (Nitro 加速時更加明顯)
+ */
+function createSpeedParticles() {
+    const count = 180;
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array(count * 3);
+
+    for (let i = 0; i < count * 3; i += 3) {
+        positions[i] = (Math.random() - 0.5) * 26;
+        positions[i + 1] = Math.random() * 10 + 0.5;
+        positions[i + 2] = -Math.random() * 150;
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.PointsMaterial({
+        color: 0x00f3ff,
+        size: 0.25,
+        transparent: true,
+        opacity: 0.6
+    });
+    speedParticles = new THREE.Points(geo, mat);
+    scene.add(speedParticles);
+}
+
+/**
+ * 生成前方敵方賽車 (障礙物)
+ */
+function spawnTrafficCar(zPos) {
+    const carGroup = new THREE.Group();
+    const laneX = gameState.lanePositions[Math.floor(Math.random() * gameState.lanePositions.length)];
+
+    // 隨機霓虹車身顏色
+    const colors = [0xff2a55, 0xff9900, 0xaa00ff, 0x00ff88];
+    const bodyColor = colors[Math.floor(Math.random() * colors.length)];
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+        color: 0x151525,
+        roughness: 0.3,
+        metalness: 0.8
+    });
+    const neonMat = new THREE.MeshBasicMaterial({ color: bodyColor });
+
+    // 車身底盤
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.75, 4.2), bodyMat);
+    chassis.position.y = 0.6;
+    carGroup.add(chassis);
+
+    // 車頂座艙
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.55, 2.1), bodyMat);
+    cabin.position.set(0, 1.2, -0.2);
+    carGroup.add(cabin);
+
+    // 醒目的車尾霓虹尾燈與外框 (讓玩家在遠處就能看清車道)
+    const tailLight = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.22, 0.12), neonMat);
+    tailLight.position.set(0, 0.7, 2.12);
+    carGroup.add(tailLight);
+
+    const roofGlow = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.06, 2.15), neonMat);
+    roofGlow.position.set(0, 1.48, -0.2);
+    carGroup.add(roofGlow);
+
+    carGroup.position.set(laneX, 0, zPos);
+    carGroup.userData = {
+        speedOffset: 0.45 + Math.random() * 0.35 // 敵車自身前進速度
+    };
+
+    scene.add(carGroup);
+    trafficCars.push(carGroup);
+}
+
+/**
+ * 生成可收集的能量球 (補充氮氣 + 加分)
+ */
+function spawnEnergyOrb(zPos) {
+    const laneX = gameState.lanePositions[Math.floor(Math.random() * gameState.lanePositions.length)];
+    const orbGeo = new THREE.OctahedronGeometry(0.75, 0);
+    const orbMat = new THREE.MeshBasicMaterial({
+        color: 0x00f3ff,
+        wireframe: false
+    });
+    const orb = new THREE.Mesh(orbGeo, orbMat);
+
+    // 外層發光線框環
+    const ringGeo = new THREE.RingGeometry(0.95, 1.1, 16);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    orb.add(ring);
+
+    orb.position.set(laneX, 1.2, zPos);
+    scene.add(orb);
+    energyOrbs.push(orb);
+}
+
+/**
+ * 重置並開始新遊戲
+ */
+function startGame() {
+    sound.init();
+
+    // 清除場上現有車輛與能量球
+    trafficCars.forEach(c => scene.remove(c));
+    trafficCars = [];
+    energyOrbs.forEach(o => scene.remove(o));
+    energyOrbs = [];
+
+    // 重置數值
+    gameState.isPlaying = true;
+    gameState.isGameOver = false;
+    gameState.score = 0;
+    gameState.distance = 0;
+    gameState.speed = 0.8;
+    gameState.nitroEnergy = 100;
+    gameState.playerX = 0;
+    gameState.targetPlayerX = 0;
+    gameState.steerAngle = 0;
+    gameState.shakeIntensity = 0;
+
+    // 預先在前方生成幾台車輛與能量球
+    for (let z = -65; z > -240; z -= 38) {
+        spawnTrafficCar(z);
+        if (Math.random() > 0.45) {
+            spawnEnergyOrb(z - 19);
+        }
+    }
+
+    // 隱藏彈窗
+    document.getElementById('overlay-modal').classList.add('hidden');
+    document.getElementById('best-score').textContent = gameState.bestScore;
+}
+
+/**
+ * 觸發碰撞與遊戲結束
+ */
+function triggerGameOver() {
+    gameState.isPlaying = false;
+    gameState.isGameOver = true;
+    gameState.shakeIntensity = 0.6;
+    sound.playCrash();
+    sound.updateEngine(0, false, false);
+
+    const finalScore = Math.floor(gameState.score);
+    if (finalScore > gameState.bestScore) {
+        gameState.bestScore = finalScore;
+        localStorage.setItem('vr_racer_best', gameState.bestScore);
+    }
+
+    // 更新結束畫面 UI
+    setTimeout(() => {
+        document.getElementById('modal-title').textContent = '系統損毀 / CRASHED';
+        document.getElementById('modal-title').classList.replace('neon-text-cyan', 'neon-text-pink');
+        document.getElementById('modal-subtitle').textContent = '車輛發生嚴重碰撞！調整 VR 視線並再次挑戰極限速度。';
+        document.getElementById('gameover-stats').classList.remove('hidden');
+        document.getElementById('final-score').textContent = finalScore.toLocaleString();
+        document.getElementById('final-distance').textContent = Math.floor(gameState.distance).toLocaleString();
+        document.getElementById('btn-start-game').textContent = '重新啟動 / PLAY AGAIN';
+        document.getElementById('best-score').textContent = gameState.bestScore;
+        document.getElementById('overlay-modal').classList.remove('hidden');
+    }, 550);
+}
+
+/**
+ * 每幀遊戲邏輯與物理更新
+ */
+function updateGameLogic() {
+    // 1. 更新 VR 360° 全景視角 (平滑插值)
+    vrView.yaw += (vrView.targetYaw - vrView.yaw) * 0.14;
+    vrView.pitch += (vrView.targetPitch - vrView.pitch) * 0.14;
+
+    // 限制垂直抬頭/低頭角度，水平 yaw 則允許完整 360 度環顧！
+    vrView.pitch = Math.max(-Math.PI * 0.42, Math.min(Math.PI * 0.45, vrView.pitch));
+
+    camera.rotation.y = vrView.yaw;
+    camera.rotation.x = vrView.pitch;
+
+    // 碰撞震動效果
+    if (gameState.shakeIntensity > 0.005) {
+        camera.position.x = (Math.random() - 0.5) * gameState.shakeIntensity;
+        camera.position.y = 0.15 + (Math.random() - 0.5) * gameState.shakeIntensity;
+        gameState.shakeIntensity *= 0.9;
+    } else {
+        camera.position.x = 0;
+        camera.position.y = 0.15;
+    }
+
+    if (!gameState.isPlaying) {
+        // 待機狀態下讓道路緩慢流動展示全景
+        moveEnvironment(0.25);
+        return;
+    }
+
+    // 2. 處理加速、煞車與氮氣噴射
+    gameState.isNitroActive = keys.nitro && gameState.nitroEnergy > 2;
+    let targetMax = gameState.isNitroActive ? gameState.nitroMaxSpeed : gameState.baseMaxSpeed;
+
+    if (gameState.isNitroActive) {
+        gameState.nitroEnergy = Math.max(0, gameState.nitroEnergy - 0.45);
+        // 氮氣噴射時微幅拉高 FOV 增強速度衝擊感
+        camera.fov += (94 - camera.fov) * 0.1;
+        dashboardGlow.material.color.setHex(0xff00aa);
+    } else {
+        gameState.nitroEnergy = Math.min(100, gameState.nitroEnergy + 0.08);
+        camera.fov += (80 - camera.fov) * 0.1;
+        dashboardGlow.material.color.setHex(0x00f3ff);
+    }
+    camera.updateProjectionMatrix();
+
+    if (keys.down) {
+        gameState.speed = Math.max(0.5, gameState.speed - 0.04);
+    } else if (keys.up || gameState.isNitroActive) {
+        gameState.speed += (targetMax - gameState.speed) * 0.05;
+    } else {
+        // 自動巡航緩慢加速
+        gameState.speed += (gameState.baseMaxSpeed * 0.85 - gameState.speed) * 0.02;
+    }
+
+    // 隨分數增加難度上限
+    gameState.baseMaxSpeed = Math.min(2.7, 1.8 + gameState.distance * 0.00015);
+
+    // 3. 左右轉向與駕駛艙動態傾斜
+    const turnSpeed = 0.19;
+    if (keys.left) {
+        gameState.targetPlayerX -= turnSpeed;
+        gameState.steerAngle += (0.55 - gameState.steerAngle) * 0.18;
+    } else if (keys.right) {
+        gameState.targetPlayerX += turnSpeed;
+        gameState.steerAngle += (-0.55 - gameState.steerAngle) * 0.18;
+    } else {
+        gameState.steerAngle *= 0.82;
+    }
+
+    // 限制車輛在護欄範圍內
+    const maxRoadX = gameState.roadWidth / 2 - 1.3;
+    gameState.targetPlayerX = Math.max(-maxRoadX, Math.min(maxRoadX, gameState.targetPlayerX));
+    gameState.playerX += (gameState.targetPlayerX - gameState.playerX) * 0.18;
+
+    // 套用駕駛艙位置、車身側傾 (Roll) 與 3D 方向盤轉動
+    cockpitGroup.position.x = gameState.playerX;
+    cockpitGroup.rotation.z = gameState.steerAngle * 0.14; // 過彎車身微傾
+    steeringWheel.rotation.z = gameState.steerAngle * 1.8; // 方向盤隨之轉動
+
+    // 4. 移動環境與更新敵車/道具
+    moveEnvironment(gameState.speed);
+    updateTrafficAndOrbs();
+
+    // 5. 更新分數、距離與 HUD
+    gameState.distance += gameState.speed * 1.5;
+    gameState.score += gameState.speed * (gameState.isNitroActive ? 2.5 : 1.0);
+
+    document.getElementById('score-display').textContent = Math.floor(gameState.score).toString().padStart(5, '0');
+    document.getElementById('speed-display').textContent = Math.floor(gameState.speed * 135);
+    document.getElementById('nitro-bar').style.width = `${gameState.nitroEnergy}%`;
+
+    // 更新引擎音效
+    sound.updateEngine(gameState.speed / 2.8, gameState.isNitroActive, true);
+}
+
+/**
+ * 移動道路標線、兩側霓虹柱與高速粒子
+ */
+function moveEnvironment(currentSpeed) {
+    roadLines.forEach(line => {
+        line.position.z += currentSpeed;
+        if (line.position.z > 20) line.position.z -= 252;
+    });
+
+    sidePillars.forEach(pillar => {
+        pillar.position.z += currentSpeed;
+        if (pillar.position.z > 15) pillar.position.z -= 252;
+    });
+
+    // 氣流速度粒子
+    const positions = speedParticles.geometry.attributes.position.array;
+    for (let i = 2; i < positions.length; i += 3) {
+        positions[i] += currentSpeed * 2.2;
+        if (positions[i] > 10) {
+            positions[i] = -150;
+        }
+    }
+    speedParticles.geometry.attributes.position.needsUpdate = true;
+}
+
+/**
+ * 更新前方車流與能量球，並進行碰撞偵測
+ */
+function updateTrafficAndOrbs() {
+    // 敵車移動與碰撞檢測
+    for (let i = trafficCars.length - 1; i >= 0; i--) {
+        const car = trafficCars[i];
+        car.position.z += (gameState.speed - car.userData.speedOffset);
+
+        // 碰撞判定 (玩家位於 z ≈ 0, x = gameState.playerX)
+        const dx = Math.abs(car.position.x - gameState.playerX);
+        const dz = Math.abs(car.position.z - 0);
+
+        if (dx < 1.65 && dz < 2.6) {
+            triggerGameOver();
+            return;
+        }
+
+        // 超出鏡頭後方則回收並重新在遠處生成
+        if (car.position.z > 18) {
+            scene.remove(car);
+            trafficCars.splice(i, 1);
+            spawnTrafficCar(-220 - Math.random() * 40);
+        }
+    }
+
+    // 能量球旋轉與收集判定
+    for (let i = energyOrbs.length - 1; i >= 0; i--) {
+        const orb = energyOrbs[i];
+        orb.position.z += gameState.speed;
+        orb.rotation.y += 0.06;
+        orb.children[0].rotation.z -= 0.08;
+
+        const dx = Math.abs(orb.position.x - gameState.playerX);
+        const dz = Math.abs(orb.position.z - 0);
+
+        if (dx < 1.7 && dz < 2.2) {
+            // 成功收集能量球！
+            sound.playCollect();
+            gameState.nitroEnergy = Math.min(100, gameState.nitroEnergy + 35);
+            gameState.score += 250;
+            scene.remove(orb);
+            energyOrbs.splice(i, 1);
+            spawnEnergyOrb(-200 - Math.random() * 60);
+            continue;
+        }
+
+        if (orb.position.z > 15) {
+            scene.remove(orb);
+            energyOrbs.splice(i, 1);
+            spawnEnergyOrb(-200 - Math.random() * 60);
+        }
+    }
+}
+
+/**
+ * 渲染畫面 (支援一般全螢幕與 VR 雙眼立體分屏渲染)
+ */
+function renderScene() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+
+    if (!vrView.isStereoVR) {
+        // 一般全景單畫面渲染
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, width, height);
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+        renderer.render(scene, camera);
+    } else {
+        // VR 雙眼分屏渲染 (Cardboard / 頭戴式顯示器立體視差)
+        renderer.setScissorTest(true);
+        const halfWidth = width / 2;
+        const eyeSeparation = 0.065; // 瞳距 (IPD)
+
+        camera.aspect = halfWidth / height;
+        camera.updateProjectionMatrix();
+
+        // 計算攝影機右向量以產生左右眼水平視差
+        const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        const origPos = camera.position.clone();
+
+        // 左眼渲染
+        camera.position.copy(origPos).addScaledVector(rightVec, -eyeSeparation / 2);
+        renderer.setViewport(0, 0, halfWidth, height);
+        renderer.setScissor(0, 0, halfWidth, height);
+        renderer.render(scene, camera);
+
+        // 右眼渲染
+        camera.position.copy(origPos).addScaledVector(rightVec, eyeSeparation / 2);
+        renderer.setViewport(halfWidth, 0, halfWidth, height);
+        renderer.setScissor(halfWidth, 0, halfWidth, height);
+        renderer.render(scene, camera);
+
+        // 還原攝影機位置
+        camera.position.copy(origPos);
+    }
+}
+
+/**
+ * 主動畫迴圈
+ */
+function animateLoop() {
+    requestAnimationFrame(animateLoop);
+    updateGameLogic();
+    renderScene();
+}
+
+/**
+ * 綁定所有鍵盤、滑鼠全景拖曳、手機觸控與陀螺儀事件
+ */
+function bindEvents() {
+    const canvas = document.getElementById('game-canvas');
+
+    // 視窗大小自適應
+    const onResize = () => {
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+    };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', () => setTimeout(onResize, 250)); // 等旋轉動畫結束再量測
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
+
+    // 鍵盤控制
+    window.addEventListener('keydown', (e) => {
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+        if (e.code === 'ArrowUp' || e.code === 'KeyW') keys.up = true;
+        if (e.code === 'ArrowDown' || e.code === 'KeyS') keys.down = true;
+        if (e.code === 'Space') {
+            keys.nitro = true;
+            e.preventDefault();
+        }
+        if (e.code === 'KeyR') resetPanoramaView();
+    });
+
+    window.addEventListener('keyup', (e) => {
+        if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+        if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+        if (e.code === 'ArrowUp' || e.code === 'KeyW') keys.up = false;
+        if (e.code === 'ArrowDown' || e.code === 'KeyS') keys.down = false;
+        if (e.code === 'Space') keys.nitro = false;
+    });
+
+    // 滑鼠拖曳 360° 全景視角
+    canvas.addEventListener('mousedown', (e) => {
+        vrView.isDragging = true;
+        vrView.prevMouseX = e.clientX;
+        vrView.prevMouseY = e.clientY;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+        if (!vrView.isDragging) return;
+        const deltaX = e.clientX - vrView.prevMouseX;
+        const deltaY = e.clientY - vrView.prevMouseY;
+        vrView.prevMouseX = e.clientX;
+        vrView.prevMouseY = e.clientY;
+
+        vrView.targetYaw -= deltaX * 0.0055;
+        vrView.targetPitch -= deltaY * 0.0045;
+    });
+
+    window.addEventListener('mouseup', () => {
+        vrView.isDragging = false;
+    });
+
+    // 觸控拖曳 360° 全景視角 (在畫布上滑動環顧四周)
+    canvas.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 1) {
+            vrView.isDragging = true;
+            vrView.prevMouseX = e.touches[0].clientX;
+            vrView.prevMouseY = e.touches[0].clientY;
+        }
+    }, { passive: true });
+
+    canvas.addEventListener('touchmove', (e) => {
+        if (!vrView.isDragging || e.touches.length !== 1) return;
+        const deltaX = e.touches[0].clientX - vrView.prevMouseX;
+        const deltaY = e.touches[0].clientY - vrView.prevMouseY;
+        vrView.prevMouseX = e.touches[0].clientX;
+        vrView.prevMouseY = e.touches[0].clientY;
+
+        vrView.targetYaw -= deltaX * 0.0065;
+        vrView.targetPitch -= deltaY * 0.0055;
+    }, { passive: true });
+
+    canvas.addEventListener('touchend', () => {
+        vrView.isDragging = false;
+    });
+
+    // 手機螢幕虛擬按鈕綁定
+    const bindHoldButton = (id, keyName) => {
+        const btn = document.getElementById(id);
+        const start = (e) => { e.preventDefault(); keys[keyName] = true; };
+        const end = (e) => { e.preventDefault(); keys[keyName] = false; };
+        btn.addEventListener('mousedown', start);
+        btn.addEventListener('mouseup', end);
+        btn.addEventListener('mouseleave', end);
+        btn.addEventListener('touchstart', start, { passive: false });
+        btn.addEventListener('touchend', end, { passive: false });
+    };
+
+    bindHoldButton('touch-left', 'left');
+    bindHoldButton('touch-right', 'right');
+    bindHoldButton('touch-brake', 'down');
+    bindHoldButton('touch-nitro', 'nitro');
+
+    // UI 功能按鈕
+    document.getElementById('btn-start-game').addEventListener('click', startGame);
+
+    document.getElementById('btn-reset-view').addEventListener('click', resetPanoramaView);
+
+    // 切換 VR 雙眼分屏模式
+    document.getElementById('btn-vr-toggle').addEventListener('click', () => {
+        vrView.isStereoVR = !vrView.isStereoVR;
+        document.getElementById('vr-btn-text').textContent = `VR 雙眼分屏: ${vrView.isStereoVR ? '開' : '關'}`;
+        document.getElementById('vr-divider').style.display = vrView.isStereoVR ? 'block' : 'none';
+    });
+
+    // 切換手機陀螺儀全景追蹤
+    document.getElementById('btn-gyro-toggle').addEventListener('click', async () => {
+        if (!vrView.useGyro) {
+            // iOS 13+ 需要請求裝置方向權限
+            if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                try {
+                    const perm = await DeviceOrientationEvent.requestPermission();
+                    if (perm !== 'granted') return;
+                } catch (err) {
+                    console.warn('陀螺儀權限請求失敗', err);
+                    return;
+                }
+            }
+            vrView.useGyro = true;
+            vrView.gyroBaseAlpha = null;
+            document.getElementById('gyro-btn-text').textContent = '陀螺儀: 開';
+        } else {
+            vrView.useGyro = false;
+            document.getElementById('gyro-btn-text').textContent = '陀螺儀: 關';
+            resetPanoramaView();
+        }
+    });
+
+    // 監聽裝置陀螺儀事件
+    window.addEventListener('deviceorientation', (e) => {
+        if (!vrView.useGyro || e.alpha === null || e.beta === null) return;
+        if (vrView.gyroBaseAlpha === null) {
+            vrView.gyroBaseAlpha = e.alpha;
+            vrView.gyroBaseBeta = e.beta;
+        }
+        const diffAlpha = THREE.MathUtils.degToRad(e.alpha - vrView.gyroBaseAlpha);
+        const diffBeta = THREE.MathUtils.degToRad(e.beta - vrView.gyroBaseBeta);
+        vrView.targetYaw = diffAlpha;
+        vrView.targetPitch = Math.max(-0.6, Math.min(0.6, diffBeta * 0.7));
+    });
+}
+
+function resetPanoramaView() {
+    vrView.targetYaw = 0;
+    vrView.targetPitch = 0.04;
+    vrView.gyroBaseAlpha = null;
+}
+
+// 確保在網頁載入完成後啟動 3D 引擎與動畫迴圈
+window.onload = function () {
+    document.getElementById('best-score').textContent = gameState.bestScore;
+    initThreeJS();
+    animateLoop();
+};
+</script>
+
+<!-- PWA：Service Worker、安裝提示、離線提示、螢幕常亮 -->
+<script>
+(() => {
+    const $ = (id) => document.getElementById(id);
+    let toastTimer = null;
+
+    function showToast(text, action) {
+        $('toast-text').textContent = text;
+        const btn = $('toast-action');
+        btn.classList.toggle('hidden', !action);
+        btn.onclick = action ? action.run : null;
+        if (action) btn.textContent = action.label;
+        $('toast').classList.remove('hidden');
+        clearTimeout(toastTimer);
+        if (!action) toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 3500);
+    }
+
+    // 3D 引擎沒載入（首次就離線）：顯示說明，不讓遊戲壞掉
+    if (!window.THREE) {
+        window.onload = null;
+        $('btn-start-game').classList.add('hidden');
+        $('load-error').classList.remove('hidden');
+        $('btn-reload').onclick = () => location.reload();
+    }
+
+    // Service Worker 註冊與更新流程
+    if ('serviceWorker' in navigator) {
+        const hadController = !!navigator.serviceWorker.controller;
+        window.addEventListener('load', async () => {
+            try {
+                const reg = await navigator.serviceWorker.register('sw.js');
+                const offerUpdate = (worker) => showToast('有新版本可用', {
+                    label: '立即更新', run: () => worker.postMessage({ type: 'SKIP_WAITING' })
+                });
+                if (reg.waiting && hadController) offerUpdate(reg.waiting);
+                reg.addEventListener('updatefound', () => {
+                    const w = reg.installing;
+                    if (w) w.addEventListener('statechange', () => {
+                        if (w.state === 'installed' && navigator.serviceWorker.controller) offerUpdate(w);
+                    });
+                });
+            } catch (err) { console.warn('Service Worker 註冊失敗', err); }
+        });
+        let reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (!hadController || reloaded) return; // 首次安裝不重新整理
+            reloaded = true; location.reload();
+        });
+    }
+
+    // 安裝到主畫面
+    let deferredPrompt = null;
+    const standalone = matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || navigator.standalone;
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (isIOS && !standalone) $('ios-hint').classList.remove('hidden');
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault(); deferredPrompt = e; $('btn-install').classList.remove('hidden');
+    });
+    $('btn-install').addEventListener('click', async () => {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        await deferredPrompt.userChoice;
+        deferredPrompt = null; $('btn-install').classList.add('hidden');
+    });
+    window.addEventListener('appinstalled', () => { $('btn-install').classList.add('hidden'); showToast('已安裝，可從主畫面開啟'); });
+
+    // 連線狀態
+    window.addEventListener('offline', () => showToast('目前離線，遊戲仍可正常遊玩'));
+    window.addEventListener('online', () => showToast('已恢復連線'));
+
+    // 遊玩時保持螢幕常亮
+    let lock = null;
+    const keepAwake = async () => {
+        try {
+            if ('wakeLock' in navigator && !lock) {
+                lock = await navigator.wakeLock.request('screen');
+                lock.addEventListener('release', () => { lock = null; });
+            }
+        } catch (_) { /* 不支援或被拒絕時略過 */ }
+    };
+    $('btn-start-game').addEventListener('click', keepAwake);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && window.THREE && gameState.isPlaying) keepAwake();
+    });
+
+    // 避免長按按鈕時跳出系統選單
+    document.addEventListener('contextmenu', (e) => e.preventDefault());
+})();
+</script>
+</body>
+</html>
